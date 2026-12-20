@@ -1,0 +1,333 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.ffi
+import std.testing
+
+unsafe var gMockReleaseCount: I32 = 0
+
+fun MockGetErrorCode(status: ?*OrtStatus) -> OrtErrorCode {
+	_ = status
+	ORT_INVALID_ARGUMENT
+}
+
+fun MockGetErrorMessage(status: ?*OrtStatus) -> ?*U8 {
+	_ = status
+	.Some(ffi.CStr("mock invalid tensor shape") as *U8)
+}
+
+fun MockReleaseStatus(status: ?*OrtStatus) {
+	_ = status
+	unsafe {
+		gMockReleaseCount += 1
+	}
+}
+
+@Test
+fun TestConstantsAndEnumNames(t: ^testing.Test) {
+	t.Equal(ORT_API_VERSION, 32)
+	t.Equal(ORT_OK, 0)
+	t.Equal(ORT_FAIL, 1)
+	t.Equal(ORT_INVALID_ARGUMENT, 2)
+	t.Equal(ORT_NO_SUCHFILE, 3)
+
+	t.Equal(ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, 1)
+	t.Equal(ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8, 2)
+	t.Equal(ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32, 6)
+	t.Equal(ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, 7)
+	t.Equal(ONNX_TENSOR_ELEMENT_DATA_TYPE_DOUBLE, 11)
+
+	t.Equal(ORT_LOGGING_LEVEL_VERBOSE, 0)
+	t.Equal(ORT_LOGGING_LEVEL_WARNING, 2)
+	t.Equal(ORT_LOGGING_LEVEL_ERROR, 3)
+
+	t.Equal(ORT_DISABLE_ALL, 0)
+	t.Equal(ORT_ENABLE_BASIC, 1)
+	t.Equal(ORT_ENABLE_EXTENDED, 2)
+	t.Equal(ORT_ENABLE_ALL, 99)
+
+	t.Equal(ORT_SEQUENTIAL, 0)
+	t.Equal(ORT_PARALLEL, 1)
+
+	t.Equal(OrtArenaAllocator, 1)
+	t.Equal(OrtMemTypeDefault, 0)
+
+	// Name & byte-size helpers
+	t.Equal(ErrorCodeName(ERR_LIBRARY_NOT_FOUND), "ERR_LIBRARY_NOT_FOUND")
+	t.Equal(ErrorCodeName(ERR_SYMBOL_NOT_FOUND), "ERR_SYMBOL_NOT_FOUND")
+	t.Equal(ErrorCodeName(ERR_OBJECT_RELEASED), "ERR_OBJECT_RELEASED")
+	t.Equal(ErrorCodeName(ERR_INVALID_ARGUMENT), "ERR_INVALID_ARGUMENT")
+	t.Equal(ErrorCodeName(ERR_API_UNAVAILABLE), "ERR_API_UNAVAILABLE")
+	t.Equal(ErrorCodeName(ERR_ORT_STATUS), "ERR_ORT_STATUS")
+	t.Equal(ErrorCodeName(ERR_NULL_POINTER), "ERR_NULL_POINTER")
+	t.Equal(ErrorCodeName(-999), "ERR_UNKNOWN")
+
+	t.Equal(OrtErrorCodeName(ORT_OK), "ORT_OK")
+	t.Equal(OrtErrorCodeName(ORT_INVALID_ARGUMENT), "ORT_INVALID_ARGUMENT")
+	t.Equal(OrtErrorCodeName(ORT_RUNTIME_EXCEPTION), "ORT_RUNTIME_EXCEPTION")
+	t.Equal(OrtErrorCodeName(999), "ORT_UNKNOWN")
+
+	t.Equal(TensorElementDataTypeName(ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT), "Float32")
+	t.Equal(TensorElementDataTypeName(ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64), "Int64")
+	t.Equal(TensorElementDataTypeName(ONNX_TENSOR_ELEMENT_DATA_TYPE_BFLOAT16), "BFloat16")
+	t.Equal(TensorElementByteSize(ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT), 4)
+	t.Equal(TensorElementByteSize(ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64), 8)
+	t.Equal(TensorElementByteSize(ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8), 1)
+	t.Equal(TensorElementByteSize(ONNX_TENSOR_ELEMENT_DATA_TYPE_STRING), 0)
+
+	t.Equal(LoggingLevelName(ORT_LOGGING_LEVEL_WARNING), "Warning")
+	t.Equal(GraphOptLevelName(ORT_ENABLE_ALL), "EnableAll")
+	t.Equal(ExecutionModeName(ORT_PARALLEL), "Parallel")
+}
+
+@Test
+fun TestOrtApiVtableAbiLayout(t: ^testing.Test) {
+	let ptrSize = SizeOf[USize]()
+
+	// OrtApiBase: { GetApi, GetVersionString }
+	t.Equal(SizeOf[OrtApiBase](), 2 * ptrSize)
+	t.Equal(OffsetOf[OrtApiBase]("GetApi"), 0)
+	t.Equal(OffsetOf[OrtApiBase]("GetVersionString"), ptrSize)
+
+	// Verify exact ABI slot offsets in OrtApi vtable (each slot is one function pointer)
+	t.Equal(OffsetOf[OrtApi]("CreateStatus"), 0 * ptrSize)
+	t.Equal(OffsetOf[OrtApi]("GetErrorCode"), 1 * ptrSize)
+	t.Equal(OffsetOf[OrtApi]("GetErrorMessage"), 2 * ptrSize)
+	t.Equal(OffsetOf[OrtApi]("CreateEnv"), 3 * ptrSize)
+	t.Equal(OffsetOf[OrtApi]("CreateSession"), 7 * ptrSize)
+	t.Equal(OffsetOf[OrtApi]("CreateSessionFromArray"), 8 * ptrSize)
+	t.Equal(OffsetOf[OrtApi]("Run"), 9 * ptrSize)
+	t.Equal(OffsetOf[OrtApi]("CreateSessionOptions"), 10 * ptrSize)
+	t.Equal(OffsetOf[OrtApi]("CreateTensorWithDataAsOrtValue"), 49 * ptrSize)
+	t.Equal(OffsetOf[OrtApi]("CreateCpuMemoryInfo"), 69 * ptrSize)
+	t.Equal(OffsetOf[OrtApi]("ReleaseEnv"), 92 * ptrSize)
+	t.Equal(OffsetOf[OrtApi]("ReleaseStatus"), 93 * ptrSize)
+	t.Equal(OffsetOf[OrtApi]("ReleaseMemoryInfo"), 94 * ptrSize)
+	t.Equal(OffsetOf[OrtApi]("ReleaseSession"), 95 * ptrSize)
+	t.Equal(OffsetOf[OrtApi]("ReleaseValue"), 96 * ptrSize)
+	t.Assert(SizeOf[OrtApi]() >= 400 * ptrSize)
+}
+
+@Test
+fun TestOrtErrorAndShapeHelpers(t: ^testing.Test) {
+	let loadErr = LoadError.New(ERR_LIBRARY_NOT_FOUND, "onnxruntime.dll not found")
+	let wrapped = OrtError.FromLoadError(loadErr)
+	t.Assert(wrapped.IsLibraryMissing())
+	t.Assert(!wrapped.IsObjectReleased())
+	t.Assert(!wrapped.IsOrtStatus())
+	t.Assert(wrapped.ToString().Contains("ERR_LIBRARY_NOT_FOUND"))
+
+	let statusErr = OrtError.FromStatus(ORT_INVALID_GRAPH, "broken node")
+	t.Assert(statusErr.IsOrtStatus())
+	t.Equal(statusErr.ortCode, ORT_INVALID_GRAPH)
+	t.Assert(statusErr.ToString().Contains("ORT_INVALID_GRAPH"))
+	t.Assert(statusErr.ToString().Contains("broken node"))
+
+	let relErr = OrtError.New(ERR_OBJECT_RELEASED, "Session released")
+	t.Assert(relErr.IsObjectReleased())
+
+	// Shape element count tests
+	let scalar: List[I64] = []
+	match ShapeElementCount(scalar) {
+		.Ok(n) => t.Equal(n, 1)
+		.Err(e) => t.Fail("scalar shape failed: " + e.ToString())
+	}
+
+	let shape3d: List[I64] = [2, 3, 4]
+	match ShapeElementCount(shape3d) {
+		.Ok(n) => t.Equal(n, 24)
+		.Err(e) => t.Fail("3D shape failed: " + e.ToString())
+	}
+
+	let zeroDim: List[I64] = [2, 0, 4]
+	match ShapeElementCount(zeroDim) {
+		.Ok(n) => t.Equal(n, 0)
+		.Err(e) => t.Fail("zero-dim shape failed: " + e.ToString())
+	}
+
+	let negDim: List[I64] = [2, -1, 4]
+	match ShapeElementCount(negDim) {
+		.Ok(_) => t.Fail("expected error for negative dimension")
+		.Err(e) => t.Equal(e.code, ERR_INVALID_ARGUMENT)
+	}
+
+	let huge: List[I64] = [0x40000000, 0x40000000, 0x40000000]
+	match ShapeElementCount(huge) {
+		.Ok(_) => t.Fail("expected overflow error")
+		.Err(e) => t.Equal(e.code, ERR_INVALID_ARGUMENT)
+	}
+}
+
+@Test
+fun TestCheckStatusWithMockOrtApi(t: ^testing.Test) {
+	let apiBuf = unsafe ffi.AllocBytes(SizeOf[OrtApi]())
+	defer {
+		unsafe ffi.Free(apiBuf)
+	}
+	// Zero-initialize the mock OrtApi struct
+	let rawBytes = apiBuf as *U8
+	var i: I64 = 0
+	let sz = SizeOf[OrtApi]()
+	for i < sz {
+		unsafe {
+			rawBytes[i] = 0
+		}
+		i += 1
+	}
+
+	let mockApi = apiBuf as *OrtApi
+	unsafe {
+		mockApi[0].GetErrorCode = .Some(ffi.CFunc.Of(MockGetErrorCode))
+		mockApi[0].GetErrorMessage = .Some(ffi.CFunc.Of(MockGetErrorMessage))
+		mockApi[0].ReleaseStatus = .Some(ffi.CFunc.Of(MockReleaseStatus))
+	}
+
+	// Null status -> Ok and ReleaseStatus not called
+	unsafe {
+		gMockReleaseCount = 0
+	}
+	match CheckStatus(mockApi, .None) {
+		.Ok(_) => t.Equal(unsafe gMockReleaseCount, 0)
+		.Err(e) => t.Fail("expected Ok for null OrtStatus: " + e.ToString())
+	}
+
+	// Non-null dummy status -> extracts code/message and releases status exactly once
+	let dummyStatus = unsafe ffi.AllocBytes(8)
+	defer {
+		unsafe ffi.Free(dummyStatus)
+	}
+	match CheckStatus(mockApi, .Some(dummyStatus as *OrtStatus)) {
+		.Ok(_) => t.Fail("expected Err for non-null OrtStatus")
+		.Err(e) => {
+			t.Assert(e.IsOrtStatus())
+			t.Equal(e.ortCode, ORT_INVALID_ARGUMENT)
+			t.Equal(e.message, "mock invalid tensor shape")
+			t.Equal(unsafe gMockReleaseCount, 1)
+		}
+	}
+}
+
+@Test
+fun TestLibraryCandidatesAndGracefulErrors(t: ^testing.Test) {
+	let winList = ResolveLibraryCandidates("custom\\onnxruntime.dll", "env\\onnxruntime.dll", "windows")
+	t.Assert(winList.Len() >= 4)
+	t.Equal(winList[0], "custom\\onnxruntime.dll")
+	t.Equal(winList[1], "env\\onnxruntime.dll")
+	t.Equal(winList[2], "onnxruntime.dll")
+
+	let linuxList = ResolveLibraryCandidates("", "", "linux")
+	t.Assert(linuxList.Len() >= 2)
+	t.Equal(linuxList[0], "libonnxruntime.so.1")
+
+	let macList = ResolveLibraryCandidates("", "", "macos")
+	t.Assert(macList.Len() >= 2)
+	t.Equal(macList[0], "libonnxruntime.1.dylib")
+
+	match Runtime.InitWithVersion(0, "") {
+		.Ok(_) => t.Fail("expected invalid apiVersion error")
+		.Err(e) => t.Equal(e.code, ERR_INVALID_ARGUMENT)
+	}
+
+	if !IsAvailable() {
+		match LoadApi("__lin_nonexistent_onnxruntime_12345.dll") {
+			.Ok(_) => t.Fail("expected LoadApi failure when onnxruntime is absent")
+			.Err(e) => t.Equal(e.code, ERR_LIBRARY_NOT_FOUND)
+		}
+		match Runtime.Init() {
+			.Ok(_) => t.Fail("expected ERR_LIBRARY_NOT_FOUND when onnxruntime library is absent")
+			.Err(e) => t.Assert(e.IsLibraryMissing())
+		}
+	} else {
+		match LoadApi("") {
+			.Ok(api) => t.Assert(api.LibraryPath().Len() > 0)
+			.Err(e) => t.Fail("expected LoadApi to succeed when IsAvailable() is true: " + e.ToString())
+		}
+	}
+}
+
+@Test
+fun TestAllocOrtPathEncoding(t: ^testing.Test) {
+	let p = AllocOrtPath("model.onnx")
+	defer {
+		unsafe ffi.Free(p as *ffi.CVoid)
+	}
+	// First byte is ASCII 'm' (0x6D) on both Windows (UTF-16LE) and Unix (UTF-8).
+	t.Equal(unsafe p[0], 109 as U8)
+}
+
+@Test
+fun TestOptionalLiveRuntime(t: ^testing.Test) {
+	if !IsAvailable() { return }
+
+	let rt = match Runtime.Init() {
+
+		.Ok(r) => r
+		.Err(_) => return
+	}
+
+	t.Assert(rt.VersionString().Len() > 0)
+
+	let env = match rt.CreateEnv(ORT_LOGGING_LEVEL_WARNING, "lin-ort-test") {
+
+		.Ok(e) => e
+		.Err(err) => {
+			t.Fail("CreateEnv failed: " + err.ToString())
+			return
+		}
+	}
+
+	defer env.Release()
+
+	let opts = match rt.CreateSessionOptions() {
+
+		.Ok(o) => o
+		.Err(err) => {
+			t.Fail("CreateSessionOptions failed: " + err.ToString())
+			return
+		}
+	}
+
+	defer opts.Release()
+
+	match opts.SetIntraOpNumThreads(1) {
+		.Ok(_) => {}
+		.Err(err) => t.Fail("SetIntraOpNumThreads failed: " + err.ToString())
+	}
+	match opts.SetGraphOptimizationLevel(ORT_ENABLE_ALL) {
+		.Ok(_) => {}
+		.Err(err) => t.Fail("SetGraphOptimizationLevel failed: " + err.ToString())
+	}
+
+	let mem = match MemoryInfo.Cpu(rt) {
+
+		.Ok(m) => m
+		.Err(err) => {
+			t.Fail("MemoryInfo.Cpu failed: " + err.ToString())
+			return
+		}
+	}
+
+	defer mem.Release()
+
+	let data: List[F32] = [1.0, 2.5, 3.0, 4.5]
+	let shape: List[I64] = [2, 2]
+	let tensor = match Tensor.FromF32(mem, data, shape) {
+		.Ok(tv) => tv
+		.Err(err) => {
+			t.Fail("Tensor.FromF32 failed: " + err.ToString())
+			return
+		}
+	}
+	defer tensor.Release()
+
+	match tensor.IsTensor() {
+		.Ok(flag) => t.Assert(flag)
+		.Err(err) => t.Fail("IsTensor failed: " + err.ToString())
+	}
+	match tensor.ToF32List() {
+		.Ok(out) => {
+			t.Equal(out.Len(), 4)
+			t.Equal(out[1], 2.5 as F32)
+		}
+		.Err(err) => t.Fail("ToF32List failed: " + err.ToString())
+	}
+}

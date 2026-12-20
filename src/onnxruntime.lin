@@ -1,0 +1,1397 @@
+//! Idiomatic high-level Lin wrappers for ONNX Runtime built on `bindgen`-generated `src/raw.lin`.
+
+import std.ffi
+
+// --- Binding Error Codes ---
+
+// Note: ERR_LIBRARY_NOT_FOUND (-1) and ERR_SYMBOL_NOT_FOUND (-2) are generated in `src/raw.lin`.
+
+pub const ERR_OBJECT_RELEASED: I32 = -3
+pub const ERR_INVALID_ARGUMENT: I32 = -4
+pub const ERR_API_UNAVAILABLE: I32 = -5
+pub const ERR_ORT_STATUS: I32 = -6
+pub const ERR_NULL_POINTER: I32 = -7
+
+/// Returns a human-readable symbolic name for an `onnxruntime` binding error code.
+pub fun ErrorCodeName(code: I32) -> String {
+	match code {
+		-1 => "ERR_LIBRARY_NOT_FOUND"
+		-2 => "ERR_SYMBOL_NOT_FOUND"
+		-3 => "ERR_OBJECT_RELEASED"
+		-4 => "ERR_INVALID_ARGUMENT"
+		-5 => "ERR_API_UNAVAILABLE"
+		-6 => "ERR_ORT_STATUS"
+		-7 => "ERR_NULL_POINTER"
+		_ => "ERR_UNKNOWN"
+	}
+}
+
+/// Returns a human-readable name for a native `OrtErrorCode`.
+pub fun OrtErrorCodeName(code: OrtErrorCode) -> String {
+	match code {
+		0 => "ORT_OK"
+		1 => "ORT_FAIL"
+		2 => "ORT_INVALID_ARGUMENT"
+		3 => "ORT_NO_SUCHFILE"
+		4 => "ORT_NO_MODEL"
+		5 => "ORT_ENGINE_ERROR"
+		6 => "ORT_RUNTIME_EXCEPTION"
+		7 => "ORT_INVALID_PROTOBUF"
+		8 => "ORT_MODEL_LOADED"
+		9 => "ORT_NOT_IMPLEMENTED"
+		10 => "ORT_INVALID_GRAPH"
+		11 => "ORT_EP_FAIL"
+		12 => "ORT_MODEL_LOAD_CANCELED"
+		13 => "ORT_MODEL_REQUIRES_COMPILATION"
+		14 => "ORT_NOT_FOUND"
+		15 => "ORT_DEVICE_RESET"
+		_ => "ORT_UNKNOWN"
+	}
+}
+
+/// Returns a human-readable name for an `ONNXTensorElementDataType`.
+pub fun TensorElementDataTypeName(dtype: ONNXTensorElementDataType) -> String {
+	match dtype {
+		0 => "Undefined"
+		1 => "Float32"
+		2 => "UInt8"
+		3 => "Int8"
+		4 => "UInt16"
+		5 => "Int16"
+		6 => "Int32"
+		7 => "Int64"
+		8 => "String"
+		9 => "Bool"
+		10 => "Float16"
+		11 => "Float64"
+		12 => "UInt32"
+		13 => "UInt64"
+		16 => "BFloat16"
+		_ => "Other"
+	}
+}
+
+/// Returns the byte size of a single element for fixed-width tensor data types, or `0` if variable/unknown.
+pub fun TensorElementByteSize(dtype: ONNXTensorElementDataType) -> I64 {
+	match dtype {
+		1 => 4
+		2 => 1
+		3 => 1
+		4 => 2
+		5 => 2
+		6 => 4
+		7 => 8
+		9 => 1
+		10 => 2
+		11 => 8
+		12 => 4
+		13 => 8
+		16 => 2
+		_ => 0
+	}
+}
+
+/// Returns a human-readable name for an `OrtLoggingLevel`.
+pub fun LoggingLevelName(level: OrtLoggingLevel) -> String {
+	match level {
+		0 => "Verbose"
+		1 => "Info"
+		2 => "Warning"
+		3 => "Error"
+		4 => "Fatal"
+		_ => "Unknown"
+	}
+}
+
+/// Returns a human-readable name for a `GraphOptimizationLevel`.
+pub fun GraphOptLevelName(level: GraphOptimizationLevel) -> String {
+	match level {
+		0 => "DisableAll"
+		1 => "EnableBasic"
+		2 => "EnableExtended"
+		3 => "EnableLayout"
+		99 => "EnableAll"
+		_ => "Unknown"
+	}
+}
+
+/// Returns a human-readable name for an `ExecutionMode`.
+pub fun ExecutionModeName(mode: ExecutionMode) -> String {
+	match mode {
+		0 => "Sequential"
+		1 => "Parallel"
+		_ => "Unknown"
+	}
+}
+
+/// Structured error returned by `onnxruntime` loader, API initialization, and `OrtStatus` checks.
+pub struct OrtError {
+	pub code: I32
+	pub ortCode: OrtErrorCode
+	pub message: String
+}
+
+def OrtError {
+	/// Constructs a binding error with an explicit error code and message.
+	pub fun New(code: I32, message: String) -> OrtError {
+		OrtError{ code: code; ortCode: ORT_OK; message: message }
+	}
+
+	/// Wraps a dynamic library `LoadError` into an `OrtError`.
+
+	pub fun FromLoadError(err: LoadError) -> OrtError {
+		OrtError{ code: err.code; ortCode: ORT_OK; message: err.message }
+	}
+
+	/// Constructs an error originating from a native `OrtStatus`.
+
+	pub fun FromStatus(ortCode: OrtErrorCode, message: String) -> OrtError {
+		OrtError{ code: ERR_ORT_STATUS; ortCode: ortCode; message: message }
+	}
+
+	/// Returns `true` if the `onnxruntime` shared library could not be loaded.
+
+	pub fun IsLibraryMissing(self) -> Bool {
+		self.code == ERR_LIBRARY_NOT_FOUND
+	}
+
+	/// Returns `true` if an operation was attempted on an already-released handle.
+
+	pub fun IsObjectReleased(self) -> Bool {
+		self.code == ERR_OBJECT_RELEASED
+	}
+
+	/// Returns `true` if this error originated from a native `OrtStatus`.
+
+	pub fun IsOrtStatus(self) -> Bool {
+		self.code == ERR_ORT_STATUS
+	}
+
+	/// Formats the error as a readable diagnostic string.
+
+	pub fun ToString(self) -> String {
+		let name = ErrorCodeName(self.code)
+		if self.code == ERR_ORT_STATUS {
+			return name + "(" + OrtErrorCodeName(self.ortCode) + "=" + I64ToString(self.ortCode as I64) + "): " + self.message
+		}
+		name + "(" + I64ToString(self.code as I64) + "): " + self.message
+	}
+}
+
+/// Computes the total number of elements for a tensor `shape`, rejecting negative dimensions or overflow.
+pub fun ShapeElementCount(shape: List[I64]) -> I64 ! OrtError {
+	var total: I64 = 1
+	var i: I64 = 0
+	let n = shape.Len()
+	for i < n {
+		let dim = shape[i]
+		if dim < 0 {
+			return .Err(OrtError.New(ERR_INVALID_ARGUMENT, "tensor dimension must be >= 0"))
+		}
+		if dim == 0 { return .Ok(0) }
+		if total > 0x7FFFFFFFFFFFFFFF / dim {
+			return .Err(OrtError.New(ERR_INVALID_ARGUMENT, "tensor element count overflow"))
+		}
+		total = total * dim
+		i += 1
+	}
+	.Ok(total)
+}
+
+// --- Internal Helpers ---
+
+fun LoadOrtApi(libPath: String) -> ^Api ! OrtError {
+	match LoadApi(libPath) {
+		.Ok(api) => .Ok(api)
+		.Err(e) => .Err(OrtError.FromLoadError(e))
+	}
+}
+
+/// Checks an `OrtStatusPtr`, extracts its code and message on failure, and always releases it.
+pub fun CheckStatus(ort: *OrtApi, status: OrtStatusPtr) -> Unit ! OrtError {
+	match status {
+		.None => .Ok(.())
+		.Some(st) => {
+			defer {
+				if let .Some(relFn) = unsafe ort[0].ReleaseStatus {
+					unsafe relFn(.Some(st))
+				}
+			}
+			var ortCode: OrtErrorCode = ORT_FAIL
+			if let .Some(codeFn) = unsafe ort[0].GetErrorCode {
+				ortCode = unsafe codeFn(.Some(st))
+			}
+			var msg = "ONNX Runtime operation failed"
+			if let .Some(msgFn) = unsafe ort[0].GetErrorMessage {
+				if let .Some(cmsg) = unsafe msgFn(.Some(st)) {
+					msg = unsafe ffi.StringFromC(cmsg)
+				}
+			}
+			.Err(OrtError.FromStatus(ortCode, msg))
+		}
+	}
+}
+
+/// Encodes a model path into an unmanaged `ORTCHAR_T*` buffer (UTF-16LE on Windows, UTF-8 on Unix).
+/// Caller must free the returned pointer with `ffi.Free`.
+@When(BuildTarget.OS == .Windows)
+fun AllocOrtPath(path: String) -> *U8 {
+	// Encode UTF-8 string into UTF-16LE code units with NUL terminator.
+	let bytes = path.Bytes()
+	let n = bytes.Len()
+	let units: List[U16] = []
+	var i: I64 = 0
+	for i < n {
+		let b0 = bytes[i] as U32
+		if b0 < 0x80 {
+			units.Push(b0 as U16)
+			i += 1
+		} else if b0 & 0xE0 == 0xC0 && i + 1 < n {
+			let b1 = bytes[i + 1] as U32
+			let cp = (b0 & 0x1F) << 6 | b1 & 0x3F
+			units.Push(cp as U16)
+			i += 2
+		} else if b0 & 0xF0 == 0xE0 && i + 2 < n {
+			let b1 = bytes[i + 1] as U32
+			let b2 = bytes[i + 2] as U32
+			let cp = (b0 & 0x0F) << 12 | (b1 & 0x3F) << 6 | b2 & 0x3F
+			units.Push(cp as U16)
+			i += 3
+		} else if b0 & 0xF8 == 0xF0 && i + 3 < n {
+			let b1 = bytes[i + 1] as U32
+			let b2 = bytes[i + 2] as U32
+			let b3 = bytes[i + 3] as U32
+			let cp = (b0 & 0x07) << 18 | (b1 & 0x3F) << 12 | (b2 & 0x3F) << 6 | b3 & 0x3F
+			let adj = cp - 0x10000
+			units.Push((0xD800 + (adj >> 10)) as U16)
+			units.Push((0xDC00 + (adj & 0x3FF)) as U16)
+			i += 4
+		} else {
+			units.Push(0xFFFD as U16)
+			i += 1
+		}
+	}
+	units.Push(0 as U16)
+	let buf = unsafe ffi.AllocBytes(units.Len() * 2)
+	let out = buf as *U16
+	var j: I64 = 0
+	for j < units.Len() {
+		unsafe {
+			out[j] = units[j]
+		}
+		j += 1
+	}
+	buf as *U8
+}
+
+@When(BuildTarget.OS != .Windows)
+fun AllocOrtPath(path: String) -> *U8 {
+	unsafe ffi.ToCString(path)
+}
+
+// --- Runtime (`OrtApiBase` + `OrtApi`) ---
+
+struct RuntimeState {
+	lib: ^Api
+	base: *OrtApiBase
+	ort: *OrtApi
+	apiVersion: U32
+	versionString: String
+}
+
+/// Entry point holding the loaded `onnxruntime` library, `OrtApiBase`, and resolved `OrtApi` vtable.
+pub struct Runtime {
+	state: ^RuntimeState
+}
+
+def Runtime {
+	/// Loads `onnxruntime` via default discovery and resolves `OrtApi` (trying `ORT_API_VERSION`, falling back to baseline v17 for older runtimes).
+	pub fun Init() -> Runtime ! OrtError {
+		match Runtime.InitWithVersion(ORT_API_VERSION as U32, "") {
+			.Ok(rt) => .Ok(rt)
+			.Err(e) => {
+				if e.code == ERR_API_UNAVAILABLE { return Runtime.InitWithVersion(17, "") }
+				.Err(e)
+			}
+		}
+	}
+
+	/// Loads `onnxruntime` from `libPath` (or default discovery if empty) and resolves `OrtApi` for `apiVersion`.
+
+	pub fun InitWithVersion(apiVersion: U32, libPath: String) -> Runtime ! OrtError {
+		if apiVersion == 0 {
+			return .Err(OrtError.New(ERR_INVALID_ARGUMENT, "apiVersion must be >= 1"))
+		}
+		let lib = try LoadOrtApi(libPath)
+		let baseOpt = lib.OrtGetApiBase()
+		let base = match baseOpt {
+			.Some(p) => p
+			.None => return .Err(OrtError.New(ERR_API_UNAVAILABLE, "OrtGetApiBase returned null"))
+		}
+
+		var verStr = ""
+		if let .Some(verFn) = unsafe base[0].GetVersionString {
+			if let .Some(cver) = unsafe verFn() {
+				verStr = unsafe ffi.StringFromC(cver)
+			}
+		}
+
+		let getApiFn = match unsafe base[0].GetApi {
+
+			.Some(f) => f
+			.None => return .Err(OrtError.New(ERR_API_UNAVAILABLE, "OrtApiBase.GetApi is null"))
+		}
+
+		let ortOpt = unsafe getApiFn(apiVersion)
+		let ort = match ortOpt {
+			.Some(p) => p
+			.None => {
+				return .Err(OrtError.New(ERR_API_UNAVAILABLE, "OrtApiBase.GetApi(" + I64ToString(apiVersion as I64) + ") returned null (runtime version: " + verStr + ")"))
+			}
+		}
+
+		.Ok(Runtime{
+			state: box RuntimeState{
+			lib: lib
+			base: base
+			ort: ort
+			apiVersion: apiVersion
+			versionString: verStr
+		}
+		})
+	}
+
+	/// Returns the runtime version string reported by `OrtApiBase.GetVersionString`.
+
+	pub fun VersionString(self) -> String {
+		self.state.versionString
+	}
+
+	/// Returns the `ORT_API_VERSION` used to initialize this `Runtime`.
+
+	pub fun ApiVersion(self) -> U32 {
+		self.state.apiVersion
+	}
+
+	/// Returns the underlying raw `*OrtApi` vtable pointer.
+
+	pub fun RawApi(self) -> *OrtApi {
+		self.state.ort
+	}
+
+	/// Returns the build information string from `OrtApi.GetBuildInfoString`, or `""` if unavailable.
+
+	pub fun BuildInfoString(self) -> String {
+		if let .Some(fnPtr) = unsafe self.state.ort[0].GetBuildInfoString {
+			if let .Some(cstr) = unsafe fnPtr() {
+				return unsafe ffi.StringFromC(cstr)
+			}
+		}
+		""
+	}
+
+	/// Creates an ONNX Runtime environment (`OrtEnv`).
+
+	pub fun CreateEnv(self, logLevel: OrtLoggingLevel, logId: String) -> Env ! OrtError {
+		if logLevel < ORT_LOGGING_LEVEL_VERBOSE || logLevel > ORT_LOGGING_LEVEL_FATAL {
+			return .Err(OrtError.New(ERR_INVALID_ARGUMENT, "invalid OrtLoggingLevel"))
+		}
+		let createFn = match unsafe self.state.ort[0].CreateEnv {
+			.Some(f) => f
+			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.CreateEnv is null"))
+		}
+		let cid = unsafe ffi.ToCString(logId)
+		defer {
+			unsafe ffi.Free(cid as *ffi.CVoid)
+		}
+		var outEnv: ?*OrtEnv = .None
+		let status = unsafe createFn(logLevel, .Some(cid), .Some(unsafe &outEnv))
+		try CheckStatus(self.state.ort, status)
+		match outEnv {
+			.Some(_) => .Ok(Env{
+				state: box EnvState{ ort: self.state.ort; handle: outEnv; released: false }
+			})
+			.None => .Err(OrtError.New(ERR_NULL_POINTER, "CreateEnv succeeded but returned null handle"))
+		}
+	}
+
+	/// Creates a new `SessionOptions` object (`OrtSessionOptions`).
+
+	pub fun CreateSessionOptions(self) -> SessionOptions ! OrtError {
+		let createFn = match unsafe self.state.ort[0].CreateSessionOptions {
+			.Some(f) => f
+			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.CreateSessionOptions is null"))
+		}
+		var outOpts: ?*OrtSessionOptions = .None
+		let status = unsafe createFn(.Some(unsafe &outOpts))
+		try CheckStatus(self.state.ort, status)
+		match outOpts {
+			.Some(_) => .Ok(SessionOptions{
+				state: box SessionOptionsState{ ort: self.state.ort; handle: outOpts; released: false }
+			})
+			.None => .Err(OrtError.New(ERR_NULL_POINTER, "CreateSessionOptions returned null handle"))
+		}
+	}
+
+	/// Creates a CPU `MemoryInfo` (`CreateCpuMemoryInfo`).
+
+	pub fun CreateCpuMemoryInfo(self, allocType: OrtAllocatorType, memType: OrtMemType) -> MemoryInfo ! OrtError {
+		let createFn = match unsafe self.state.ort[0].CreateCpuMemoryInfo {
+			.Some(f) => f
+			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.CreateCpuMemoryInfo is null"))
+		}
+		var outInfo: ?*OrtMemoryInfo = .None
+		let status = unsafe createFn(allocType, memType, .Some(unsafe &outInfo))
+		try CheckStatus(self.state.ort, status)
+		match outInfo {
+			.Some(_) => .Ok(MemoryInfo{
+				state: box MemoryInfoState{ ort: self.state.ort; handle: outInfo; released: false }
+			})
+			.None => .Err(OrtError.New(ERR_NULL_POINTER, "CreateCpuMemoryInfo returned null handle"))
+		}
+	}
+
+	/// Creates a named `MemoryInfo` (`CreateMemoryInfo`) for a specific device.
+
+	pub fun CreateMemoryInfo(self, name: String, allocType: OrtAllocatorType, deviceId: I32, memType: OrtMemType) -> MemoryInfo ! OrtError {
+		if name == "" {
+			return .Err(OrtError.New(ERR_INVALID_ARGUMENT, "memory info name must not be empty"))
+		}
+		let createFn = match unsafe self.state.ort[0].CreateMemoryInfo {
+			.Some(f) => f
+			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.CreateMemoryInfo is null"))
+		}
+		let cname = unsafe ffi.ToCString(name)
+		defer {
+			unsafe ffi.Free(cname as *ffi.CVoid)
+		}
+		var outInfo: ?*OrtMemoryInfo = .None
+		let status = unsafe createFn(.Some(cname), allocType, deviceId, memType, .Some(unsafe &outInfo))
+		try CheckStatus(self.state.ort, status)
+		match outInfo {
+			.Some(_) => .Ok(MemoryInfo{
+				state: box MemoryInfoState{ ort: self.state.ort; handle: outInfo; released: false }
+			})
+			.None => .Err(OrtError.New(ERR_NULL_POINTER, "CreateMemoryInfo returned null handle"))
+		}
+	}
+
+	/// Creates a new `RunOptions` object (`OrtRunOptions`).
+
+	pub fun CreateRunOptions(self) -> RunOptions ! OrtError {
+		let createFn = match unsafe self.state.ort[0].CreateRunOptions {
+			.Some(f) => f
+			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.CreateRunOptions is null"))
+		}
+		var outOpts: ?*OrtRunOptions = .None
+		let status = unsafe createFn(.Some(unsafe &outOpts))
+		try CheckStatus(self.state.ort, status)
+		match outOpts {
+			.Some(_) => .Ok(RunOptions{
+				state: box RunOptionsState{ ort: self.state.ort; handle: outOpts; released: false }
+			})
+			.None => .Err(OrtError.New(ERR_NULL_POINTER, "CreateRunOptions returned null handle"))
+		}
+	}
+}
+
+// --- SessionOptions ---
+
+struct SessionOptionsState {
+	ort: *OrtApi
+	handle: ?*OrtSessionOptions
+	released: Bool
+}
+
+/// Owned `OrtSessionOptions` handle. Release with `defer opts.Release()`.
+pub struct SessionOptions {
+	state: ^SessionOptionsState
+}
+
+def SessionOptions {
+	/// Returns `true` if this handle has been released.
+	pub fun IsReleased(self) -> Bool {
+		self.state.released
+	}
+
+	/// Returns the underlying raw `?*OrtSessionOptions`, or `.None` if released.
+
+	pub fun Raw(self) -> ?*OrtSessionOptions {
+		if self.state.released { return .None }
+		self.state.handle
+	}
+
+	/// Idempotently releases the native `OrtSessionOptions`.
+
+	pub fun Release(self) {
+		if self.state.released { return }
+		if let .Some(h) = self.state.handle {
+			if let .Some(relFn) = unsafe self.state.ort[0].ReleaseSessionOptions {
+				unsafe relFn(.Some(h))
+			}
+		}
+		self.state.handle = .None
+		self.state.released = true
+	}
+
+	/// Sets the number of intra-op threads used to parallelize execution within nodes.
+
+	pub fun SetIntraOpNumThreads(self, threads: I32) -> Unit ! OrtError {
+		if self.state.released {
+			return .Err(OrtError.New(ERR_OBJECT_RELEASED, "SessionOptions has been released"))
+		}
+		if threads < 0 {
+			return .Err(OrtError.New(ERR_INVALID_ARGUMENT, "threads must be >= 0"))
+		}
+		let fnPtr = match unsafe self.state.ort[0].SetIntraOpNumThreads {
+			.Some(f) => f
+			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.SetIntraOpNumThreads is null"))
+		}
+		try CheckStatus(self.state.ort, unsafe fnPtr(self.state.handle, threads))
+		.Ok(.())
+	}
+
+	/// Sets the number of inter-op threads used to parallelize execution across nodes.
+
+	pub fun SetInterOpNumThreads(self, threads: I32) -> Unit ! OrtError {
+		if self.state.released {
+			return .Err(OrtError.New(ERR_OBJECT_RELEASED, "SessionOptions has been released"))
+		}
+		if threads < 0 {
+			return .Err(OrtError.New(ERR_INVALID_ARGUMENT, "threads must be >= 0"))
+		}
+		let fnPtr = match unsafe self.state.ort[0].SetInterOpNumThreads {
+			.Some(f) => f
+			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.SetInterOpNumThreads is null"))
+		}
+		try CheckStatus(self.state.ort, unsafe fnPtr(self.state.handle, threads))
+		.Ok(.())
+	}
+
+	/// Sets the graph optimization level (`ORT_DISABLE_ALL`, `ORT_ENABLE_BASIC`, `ORT_ENABLE_EXTENDED`, `ORT_ENABLE_ALL`).
+
+	pub fun SetGraphOptimizationLevel(self, level: GraphOptimizationLevel) -> Unit ! OrtError {
+		if self.state.released {
+			return .Err(OrtError.New(ERR_OBJECT_RELEASED, "SessionOptions has been released"))
+		}
+		let fnPtr = match unsafe self.state.ort[0].SetSessionGraphOptimizationLevel {
+			.Some(f) => f
+			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.SetSessionGraphOptimizationLevel is null"))
+		}
+		try CheckStatus(self.state.ort, unsafe fnPtr(self.state.handle, level))
+		.Ok(.())
+	}
+
+	/// Sets the session execution mode (`ORT_SEQUENTIAL` or `ORT_PARALLEL`).
+
+	pub fun SetExecutionMode(self, mode: ExecutionMode) -> Unit ! OrtError {
+		if self.state.released {
+			return .Err(OrtError.New(ERR_OBJECT_RELEASED, "SessionOptions has been released"))
+		}
+		if mode != ORT_SEQUENTIAL && mode != ORT_PARALLEL {
+			return .Err(OrtError.New(ERR_INVALID_ARGUMENT, "invalid ExecutionMode"))
+		}
+		let fnPtr = match unsafe self.state.ort[0].SetSessionExecutionMode {
+			.Some(f) => f
+			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.SetSessionExecutionMode is null"))
+		}
+		try CheckStatus(self.state.ort, unsafe fnPtr(self.state.handle, mode))
+		.Ok(.())
+	}
+}
+
+// --- RunOptions ---
+
+struct RunOptionsState {
+	ort: *OrtApi
+	handle: ?*OrtRunOptions
+	released: Bool
+}
+
+/// Owned `OrtRunOptions` handle. Release with `defer runOpts.Release()`.
+pub struct RunOptions {
+	state: ^RunOptionsState
+}
+
+def RunOptions {
+	/// Returns `true` if this handle has been released.
+	pub fun IsReleased(self) -> Bool {
+		self.state.released
+	}
+
+	/// Returns the underlying raw `?*OrtRunOptions`, or `.None` if released.
+
+	pub fun Raw(self) -> ?*OrtRunOptions {
+		if self.state.released { return .None }
+		self.state.handle
+	}
+
+	/// Idempotently releases the native `OrtRunOptions`.
+
+	pub fun Release(self) {
+		if self.state.released { return }
+		if let .Some(h) = self.state.handle {
+			if let .Some(relFn) = unsafe self.state.ort[0].ReleaseRunOptions {
+				unsafe relFn(.Some(h))
+			}
+		}
+		self.state.handle = .None
+		self.state.released = true
+	}
+}
+
+// --- MemoryInfo ---
+
+struct MemoryInfoState {
+	ort: *OrtApi
+	handle: ?*OrtMemoryInfo
+	released: Bool
+}
+
+/// Owned `OrtMemoryInfo` handle describing tensor memory location and allocator.
+pub struct MemoryInfo {
+	state: ^MemoryInfoState
+}
+
+def MemoryInfo {
+	/// Convenience constructor for standard CPU arena memory info (`OrtArenaAllocator`, `OrtMemTypeDefault`).
+	pub fun Cpu(rt: Runtime) -> MemoryInfo ! OrtError {
+		rt.CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault)
+	}
+
+	/// Returns `true` if this handle has been released.
+
+	pub fun IsReleased(self) -> Bool {
+		self.state.released
+	}
+
+	/// Returns the underlying raw `?*OrtMemoryInfo`, or `.None` if released.
+
+	pub fun Raw(self) -> ?*OrtMemoryInfo {
+		if self.state.released { return .None }
+		self.state.handle
+	}
+
+	/// Idempotently releases the native `OrtMemoryInfo`.
+
+	pub fun Release(self) {
+		if self.state.released { return }
+		if let .Some(h) = self.state.handle {
+			if let .Some(relFn) = unsafe self.state.ort[0].ReleaseMemoryInfo {
+				unsafe relFn(.Some(h))
+			}
+		}
+		self.state.handle = .None
+		self.state.released = true
+	}
+}
+
+// --- Env ---
+
+struct EnvState {
+	ort: *OrtApi
+	handle: ?*OrtEnv
+	released: Bool
+}
+
+/// Owned `OrtEnv` handle. Release with `defer env.Release()`.
+pub struct Env {
+	state: ^EnvState
+}
+
+def Env {
+	/// Returns `true` if this handle has been released.
+	pub fun IsReleased(self) -> Bool {
+		self.state.released
+	}
+
+	/// Returns the underlying raw `?*OrtEnv`, or `.None` if released.
+
+	pub fun Raw(self) -> ?*OrtEnv {
+		if self.state.released { return .None }
+		self.state.handle
+	}
+
+	/// Idempotently releases the native `OrtEnv`.
+
+	pub fun Release(self) {
+		if self.state.released { return }
+		if let .Some(h) = self.state.handle {
+			if let .Some(relFn) = unsafe self.state.ort[0].ReleaseEnv {
+				unsafe relFn(.Some(h))
+			}
+		}
+		self.state.handle = .None
+		self.state.released = true
+	}
+
+	/// Loads an ONNX model from `modelPath` into a new `Session`.
+
+	pub fun CreateSessionFromFile(self, modelPath: String, opts: SessionOptions) -> Session ! OrtError {
+		if self.state.released {
+			return .Err(OrtError.New(ERR_OBJECT_RELEASED, "Env has been released"))
+		}
+		if opts.IsReleased() {
+			return .Err(OrtError.New(ERR_OBJECT_RELEASED, "SessionOptions has been released"))
+		}
+		if modelPath == "" {
+			return .Err(OrtError.New(ERR_INVALID_ARGUMENT, "modelPath must not be empty"))
+		}
+		let createFn = match unsafe self.state.ort[0].CreateSession {
+			.Some(f) => f
+			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.CreateSession is null"))
+		}
+		let cpath = AllocOrtPath(modelPath)
+		defer {
+			unsafe ffi.Free(cpath as *ffi.CVoid)
+		}
+		var outSession: ?*OrtSession = .None
+		let status = unsafe createFn(self.state.handle, .Some(cpath), opts.Raw(), .Some(unsafe &outSession))
+		try CheckStatus(self.state.ort, status)
+		match outSession {
+			.Some(_) => .Ok(Session{
+				state: box SessionState{ ort: self.state.ort; handle: outSession; released: false }
+			})
+			.None => .Err(OrtError.New(ERR_NULL_POINTER, "CreateSession returned null handle"))
+		}
+	}
+
+	/// Loads an ONNX model from an in-memory byte buffer into a new `Session`.
+
+	pub fun CreateSessionFromBytes(self, modelBytes: List[U8], opts: SessionOptions) -> Session ! OrtError {
+		if self.state.released {
+			return .Err(OrtError.New(ERR_OBJECT_RELEASED, "Env has been released"))
+		}
+		if opts.IsReleased() {
+			return .Err(OrtError.New(ERR_OBJECT_RELEASED, "SessionOptions has been released"))
+		}
+		let n = modelBytes.Len()
+		if n <= 0 {
+			return .Err(OrtError.New(ERR_INVALID_ARGUMENT, "modelBytes must not be empty"))
+		}
+		let createFn = match unsafe self.state.ort[0].CreateSessionFromArray {
+			.Some(f) => f
+			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.CreateSessionFromArray is null"))
+		}
+		var outSession: ?*OrtSession = .None
+		var status: OrtStatusPtr = .None
+		fixed (modelBytes) {
+			let ptr = (unsafe modelBytes.AsPtr()) as *ffi.CVoid
+			status = unsafe createFn(self.state.handle, .Some(ptr), n as USize, opts.Raw(), .Some(unsafe &outSession))
+		}
+		try CheckStatus(self.state.ort, status)
+		match outSession {
+			.Some(_) => .Ok(Session{
+				state: box SessionState{ ort: self.state.ort; handle: outSession; released: false }
+			})
+			.None => .Err(OrtError.New(ERR_NULL_POINTER, "CreateSessionFromArray returned null handle"))
+		}
+	}
+}
+
+// --- Tensor (`OrtValue`) ---
+
+struct TensorState {
+	ort: *OrtApi
+	handle: ?*OrtValue
+	ownedBuffer: ?*ffi.CVoid
+	released: Bool
+}
+
+/// Owned `OrtValue` tensor handle, managing both the `OrtValue` and any backing unmanaged data buffer.
+pub struct Tensor {
+	state: ^TensorState
+}
+
+def Tensor {
+	/// Creates a `Float32` tensor backed by an unmanaged copy of `data` with the given `shape`.
+	pub fun FromF32(memInfo: MemoryInfo, data: List[F32], shape: List[I64]) -> Tensor ! OrtError {
+		if memInfo.IsReleased() {
+			return .Err(OrtError.New(ERR_OBJECT_RELEASED, "MemoryInfo has been released"))
+		}
+		let elemCount = try ShapeElementCount(shape)
+		if elemCount != data.Len() {
+			return .Err(OrtError.New(ERR_INVALID_ARGUMENT, "data length does not match shape element count"))
+		}
+		let byteLen = elemCount * 4
+		let allocBytes = if byteLen > 0 { byteLen } else { 4 }
+		let buf = unsafe ffi.AllocBytes(allocBytes)
+		let fptr = buf as *F32
+		var i: I64 = 0
+		for i < elemCount {
+			unsafe {
+				fptr[i] = data[i]
+			}
+			i += 1
+		}
+		Tensor.CreateFromOwnedBuffer(memInfo, buf, byteLen as USize, shape, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT)
+	}
+
+	/// Creates an `Int64` tensor backed by an unmanaged copy of `data` with the given `shape`.
+
+	pub fun FromI64(memInfo: MemoryInfo, data: List[I64], shape: List[I64]) -> Tensor ! OrtError {
+		if memInfo.IsReleased() {
+			return .Err(OrtError.New(ERR_OBJECT_RELEASED, "MemoryInfo has been released"))
+		}
+		let elemCount = try ShapeElementCount(shape)
+		if elemCount != data.Len() {
+			return .Err(OrtError.New(ERR_INVALID_ARGUMENT, "data length does not match shape element count"))
+		}
+		let byteLen = elemCount * 8
+		let allocBytes = if byteLen > 0 { byteLen } else { 8 }
+		let buf = unsafe ffi.AllocBytes(allocBytes)
+		let iptr = buf as *I64
+		var i: I64 = 0
+		for i < elemCount {
+			unsafe {
+				iptr[i] = data[i]
+			}
+			i += 1
+		}
+		Tensor.CreateFromOwnedBuffer(memInfo, buf, byteLen as USize, shape, ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64)
+	}
+
+	/// Creates an `Int32` tensor backed by an unmanaged copy of `data` with the given `shape`.
+
+	pub fun FromI32(memInfo: MemoryInfo, data: List[I32], shape: List[I64]) -> Tensor ! OrtError {
+		if memInfo.IsReleased() {
+			return .Err(OrtError.New(ERR_OBJECT_RELEASED, "MemoryInfo has been released"))
+		}
+		let elemCount = try ShapeElementCount(shape)
+		if elemCount != data.Len() {
+			return .Err(OrtError.New(ERR_INVALID_ARGUMENT, "data length does not match shape element count"))
+		}
+		let byteLen = elemCount * 4
+		let allocBytes = if byteLen > 0 { byteLen } else { 4 }
+		let buf = unsafe ffi.AllocBytes(allocBytes)
+		let iptr = buf as *I32
+		var i: I64 = 0
+		for i < elemCount {
+			unsafe {
+				iptr[i] = data[i]
+			}
+			i += 1
+		}
+		Tensor.CreateFromOwnedBuffer(memInfo, buf, byteLen as USize, shape, ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32)
+	}
+
+	/// Creates a tensor of any fixed-width `elemType` from raw little-endian bytes and `shape`.
+
+	pub fun FromBytes(memInfo: MemoryInfo, data: List[U8], shape: List[I64], elemType: ONNXTensorElementDataType) -> Tensor ! OrtError {
+		if memInfo.IsReleased() {
+			return .Err(OrtError.New(ERR_OBJECT_RELEASED, "MemoryInfo has been released"))
+		}
+		let elemSize = TensorElementByteSize(elemType)
+		if elemSize <= 0 {
+			return .Err(OrtError.New(ERR_INVALID_ARGUMENT, "unsupported or variable-width tensor element type"))
+		}
+		let elemCount = try ShapeElementCount(shape)
+		let expectedBytes = elemCount * elemSize
+		if expectedBytes != data.Len() {
+			return .Err(OrtError.New(ERR_INVALID_ARGUMENT, "byte length does not match shape * element size"))
+		}
+		let allocBytes = if expectedBytes > 0 { expectedBytes } else { 1 }
+		let buf = unsafe ffi.AllocBytes(allocBytes)
+		let bptr = buf as *U8
+		var i: I64 = 0
+		for i < expectedBytes {
+			unsafe {
+				bptr[i] = data[i]
+			}
+			i += 1
+		}
+		Tensor.CreateFromOwnedBuffer(memInfo, buf, expectedBytes as USize, shape, elemType)
+	}
+
+	fun CreateFromOwnedBuffer(memInfo: MemoryInfo, buf: *ffi.CVoid, byteLen: USize, shape: List[I64], elemType: ONNXTensorElementDataType) -> Tensor ! OrtError {
+		let ort = memInfo.state.ort
+		let createFn = match unsafe ort[0].CreateTensorWithDataAsOrtValue {
+			.Some(f) => f
+			.None => {
+				unsafe ffi.Free(buf)
+				return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.CreateTensorWithDataAsOrtValue is null"))
+			}
+		}
+
+		let nDims = shape.Len()
+		let shapeAlloc = if nDims > 0 { nDims * 8 } else { 8 }
+		let shapeBuf = unsafe ffi.AllocBytes(shapeAlloc)
+		defer {
+			unsafe ffi.Free(shapeBuf)
+		}
+		let shapePtr = shapeBuf as *I64
+		var i: I64 = 0
+		for i < nDims {
+			unsafe {
+				shapePtr[i] = shape[i]
+			}
+			i += 1
+		}
+
+		var outVal: ?*OrtValue = .None
+		let status = unsafe createFn(memInfo.Raw(), .Some(buf), byteLen, .Some(shapePtr), nDims as USize, elemType, .Some(unsafe &outVal))
+		match CheckStatus(ort, status) {
+			.Ok(_) => {}
+			.Err(e) => {
+				unsafe ffi.Free(buf)
+				return .Err(e)
+			}
+		}
+		match outVal {
+			.Some(_) => .Ok(Tensor{
+				state: box TensorState{
+				ort: ort
+				handle: outVal
+				ownedBuffer: .Some(buf)
+				released: false
+			}
+			})
+			.None => {
+				unsafe ffi.Free(buf)
+				.Err(OrtError.New(ERR_NULL_POINTER, "CreateTensorWithDataAsOrtValue returned null handle"))
+			}
+		}
+	}
+
+	/// Returns `true` if this tensor has been released.
+
+	pub fun IsReleased(self) -> Bool {
+		self.state.released
+	}
+
+	/// Returns the underlying raw `?*OrtValue`, or `.None` if released.
+
+	pub fun Raw(self) -> ?*OrtValue {
+		if self.state.released { return .None }
+		self.state.handle
+	}
+
+	/// Idempotently releases the native `OrtValue` and any owned backing buffer.
+
+	pub fun Release(self) {
+		if self.state.released { return }
+		if let .Some(h) = self.state.handle {
+			if let .Some(relFn) = unsafe self.state.ort[0].ReleaseValue {
+				unsafe relFn(.Some(h))
+			}
+		}
+		self.state.handle = .None
+		if let .Some(buf) = self.state.ownedBuffer {
+			unsafe ffi.Free(buf)
+		}
+		self.state.ownedBuffer = .None
+		self.state.released = true
+	}
+
+	/// Returns `true` if this `OrtValue` is a tensor.
+
+	pub fun IsTensor(self) -> Bool ! OrtError {
+		if self.state.released {
+			return .Err(OrtError.New(ERR_OBJECT_RELEASED, "Tensor has been released"))
+		}
+		let fnPtr = match unsafe self.state.ort[0].IsTensor {
+			.Some(f) => f
+			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.IsTensor is null"))
+		}
+		var outFlag: I32 = 0
+		try CheckStatus(self.state.ort, unsafe fnPtr(self.state.handle, .Some(unsafe &outFlag)))
+		.Ok(outFlag != 0)
+	}
+
+	/// Returns the tensor's `ONNXTensorElementDataType`.
+
+	pub fun ElementType(self) -> ONNXTensorElementDataType ! OrtError {
+		if self.state.released {
+			return .Err(OrtError.New(ERR_OBJECT_RELEASED, "Tensor has been released"))
+		}
+		let getInfoFn = match unsafe self.state.ort[0].GetTensorTypeAndShape {
+			.Some(f) => f
+			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.GetTensorTypeAndShape is null"))
+		}
+		let getTypeFn = match unsafe self.state.ort[0].GetTensorElementType {
+			.Some(f) => f
+			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.GetTensorElementType is null"))
+		}
+		var info: ?*OrtTensorTypeAndShapeInfo = .None
+		try CheckStatus(self.state.ort, unsafe getInfoFn(self.state.handle, .Some(unsafe &info)))
+		defer {
+			if let .Some(p) = info {
+				if let .Some(relFn) = unsafe self.state.ort[0].ReleaseTensorTypeAndShapeInfo {
+					unsafe relFn(.Some(p))
+				}
+			}
+		}
+		var elemType: ONNXTensorElementDataType = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED
+		try CheckStatus(self.state.ort, unsafe getTypeFn(info, .Some(unsafe &elemType)))
+		.Ok(elemType)
+	}
+
+	/// Returns the tensor's shape dimensions.
+
+	pub fun Shape(self) -> List[I64] ! OrtError {
+		if self.state.released {
+			return .Err(OrtError.New(ERR_OBJECT_RELEASED, "Tensor has been released"))
+		}
+		let getInfoFn = match unsafe self.state.ort[0].GetTensorTypeAndShape {
+			.Some(f) => f
+			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.GetTensorTypeAndShape is null"))
+		}
+		let getCountFn = match unsafe self.state.ort[0].GetDimensionsCount {
+			.Some(f) => f
+			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.GetDimensionsCount is null"))
+		}
+		let getDimsFn = match unsafe self.state.ort[0].GetDimensions {
+			.Some(f) => f
+			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.GetDimensions is null"))
+		}
+		var info: ?*OrtTensorTypeAndShapeInfo = .None
+		try CheckStatus(self.state.ort, unsafe getInfoFn(self.state.handle, .Some(unsafe &info)))
+		defer {
+			if let .Some(p) = info {
+				if let .Some(relFn) = unsafe self.state.ort[0].ReleaseTensorTypeAndShapeInfo {
+					unsafe relFn(.Some(p))
+				}
+			}
+		}
+		var count: USize = 0
+		try CheckStatus(self.state.ort, unsafe getCountFn(info, .Some(unsafe &count)))
+		let out: List[I64] = []
+		if count == 0 { return .Ok(out) }
+		let buf = unsafe ffi.AllocBytes(count as I64 * 8)
+		defer {
+			unsafe ffi.Free(buf)
+		}
+		let dimsPtr = buf as *I64
+		try CheckStatus(self.state.ort, unsafe getDimsFn(info, .Some(dimsPtr), count))
+		var i: I64 = 0
+		for i < count as I64 {
+			out.Push(unsafe dimsPtr[i])
+			i += 1
+		}
+		.Ok(out)
+	}
+
+	/// Copies the tensor's `Float32` elements into a Lin `List[F32]`.
+
+	pub fun ToF32List(self) -> List[F32] ! OrtError {
+		let dtype = try self.ElementType()
+		if dtype != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT {
+			return .Err(OrtError.New(ERR_INVALID_ARGUMENT, "tensor element type is not Float32"))
+		}
+		let shape = try self.Shape()
+		let count = try ShapeElementCount(shape)
+		let out: List[F32] = []
+		if count == 0 { return .Ok(out) }
+		let dataPtr = try self.GetRawDataPtr()
+		let fptr = dataPtr as *F32
+		var i: I64 = 0
+		for i < count {
+			out.Push(unsafe fptr[i])
+			i += 1
+		}
+		.Ok(out)
+	}
+
+	/// Copies the tensor's `Int64` elements into a Lin `List[I64]`.
+
+	pub fun ToI64List(self) -> List[I64] ! OrtError {
+		let dtype = try self.ElementType()
+		if dtype != ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64 {
+			return .Err(OrtError.New(ERR_INVALID_ARGUMENT, "tensor element type is not Int64"))
+		}
+		let shape = try self.Shape()
+		let count = try ShapeElementCount(shape)
+		let out: List[I64] = []
+		if count == 0 { return .Ok(out) }
+		let dataPtr = try self.GetRawDataPtr()
+		let iptr = dataPtr as *I64
+		var i: I64 = 0
+		for i < count {
+			out.Push(unsafe iptr[i])
+			i += 1
+		}
+		.Ok(out)
+	}
+
+	/// Copies the tensor's `Int32` elements into a Lin `List[I32]`.
+
+	pub fun ToI32List(self) -> List[I32] ! OrtError {
+		let dtype = try self.ElementType()
+		if dtype != ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32 {
+			return .Err(OrtError.New(ERR_INVALID_ARGUMENT, "tensor element type is not Int32"))
+		}
+		let shape = try self.Shape()
+		let count = try ShapeElementCount(shape)
+		let out: List[I32] = []
+		if count == 0 { return .Ok(out) }
+		let dataPtr = try self.GetRawDataPtr()
+		let iptr = dataPtr as *I32
+		var i: I64 = 0
+		for i < count {
+			out.Push(unsafe iptr[i])
+			i += 1
+		}
+		.Ok(out)
+	}
+
+	fun GetRawDataPtr(self) -> *ffi.CVoid ! OrtError {
+		if self.state.released {
+			return .Err(OrtError.New(ERR_OBJECT_RELEASED, "Tensor has been released"))
+		}
+		let getDataFn = match unsafe self.state.ort[0].GetTensorMutableData {
+			.Some(f) => f
+			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.GetTensorMutableData is null"))
+		}
+		var rawPtr: ?*ffi.CVoid = .None
+		try CheckStatus(self.state.ort, unsafe getDataFn(self.state.handle, .Some(unsafe &rawPtr)))
+		match rawPtr {
+			.Some(p) => .Ok(p)
+			.None => .Err(OrtError.New(ERR_NULL_POINTER, "GetTensorMutableData returned null"))
+		}
+	}
+}
+
+// --- Session ---
+
+struct SessionState {
+	ort: *OrtApi
+	handle: ?*OrtSession
+	released: Bool
+}
+
+/// Owned `OrtSession` handle for running ONNX model inference.
+pub struct Session {
+	state: ^SessionState
+}
+
+def Session {
+	/// Returns `true` if this session has been released.
+	pub fun IsReleased(self) -> Bool {
+		self.state.released
+	}
+
+	/// Returns the underlying raw `?*OrtSession`, or `.None` if released.
+
+	pub fun Raw(self) -> ?*OrtSession {
+		if self.state.released { return .None }
+		self.state.handle
+	}
+
+	/// Idempotently releases the native `OrtSession`.
+
+	pub fun Release(self) {
+		if self.state.released { return }
+		if let .Some(h) = self.state.handle {
+			if let .Some(relFn) = unsafe self.state.ort[0].ReleaseSession {
+				unsafe relFn(.Some(h))
+			}
+		}
+		self.state.handle = .None
+		self.state.released = true
+	}
+
+	/// Returns the number of model inputs.
+
+	pub fun InputCount(self) -> USize ! OrtError {
+		if self.state.released {
+			return .Err(OrtError.New(ERR_OBJECT_RELEASED, "Session has been released"))
+		}
+		let fnPtr = match unsafe self.state.ort[0].SessionGetInputCount {
+			.Some(f) => f
+			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.SessionGetInputCount is null"))
+		}
+		var count: USize = 0
+		try CheckStatus(self.state.ort, unsafe fnPtr(self.state.handle, .Some(unsafe &count)))
+		.Ok(count)
+	}
+
+	/// Returns the number of model outputs.
+
+	pub fun OutputCount(self) -> USize ! OrtError {
+		if self.state.released {
+			return .Err(OrtError.New(ERR_OBJECT_RELEASED, "Session has been released"))
+		}
+		let fnPtr = match unsafe self.state.ort[0].SessionGetOutputCount {
+			.Some(f) => f
+			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.SessionGetOutputCount is null"))
+		}
+		var count: USize = 0
+		try CheckStatus(self.state.ort, unsafe fnPtr(self.state.handle, .Some(unsafe &count)))
+		.Ok(count)
+	}
+
+	/// Returns all model input names.
+
+	pub fun InputNames(self) -> List[String] ! OrtError {
+		let count = try self.InputCount()
+		let getAllocFn = match unsafe self.state.ort[0].GetAllocatorWithDefaultOptions {
+			.Some(f) => f
+			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.GetAllocatorWithDefaultOptions is null"))
+		}
+		let getNameFn = match unsafe self.state.ort[0].SessionGetInputName {
+			.Some(f) => f
+			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.SessionGetInputName is null"))
+		}
+		let freeFn = match unsafe self.state.ort[0].AllocatorFree {
+			.Some(f) => f
+			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.AllocatorFree is null"))
+		}
+		var alloc: ?*OrtAllocator = .None
+		try CheckStatus(self.state.ort, unsafe getAllocFn(.Some(unsafe &alloc)))
+
+		let names: List[String] = []
+		var i: USize = 0
+		for i < count {
+			var cname: ?*U8 = .None
+			try CheckStatus(self.state.ort, unsafe getNameFn(self.state.handle, i, alloc, .Some(unsafe &cname)))
+			if let .Some(p) = cname {
+				names.Push(unsafe ffi.StringFromC(p))
+				_ = unsafe freeFn(alloc, .Some(p as *ffi.CVoid))
+			} else {
+				names.Push("")
+			}
+			i += 1
+		}
+		.Ok(names)
+	}
+
+	/// Returns all model output names.
+
+	pub fun OutputNames(self) -> List[String] ! OrtError {
+		let count = try self.OutputCount()
+		let getAllocFn = match unsafe self.state.ort[0].GetAllocatorWithDefaultOptions {
+			.Some(f) => f
+			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.GetAllocatorWithDefaultOptions is null"))
+		}
+		let getNameFn = match unsafe self.state.ort[0].SessionGetOutputName {
+			.Some(f) => f
+			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.SessionGetOutputName is null"))
+		}
+		let freeFn = match unsafe self.state.ort[0].AllocatorFree {
+			.Some(f) => f
+			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.AllocatorFree is null"))
+		}
+		var alloc: ?*OrtAllocator = .None
+		try CheckStatus(self.state.ort, unsafe getAllocFn(.Some(unsafe &alloc)))
+
+		let names: List[String] = []
+		var i: USize = 0
+		for i < count {
+			var cname: ?*U8 = .None
+			try CheckStatus(self.state.ort, unsafe getNameFn(self.state.handle, i, alloc, .Some(unsafe &cname)))
+			if let .Some(p) = cname {
+				names.Push(unsafe ffi.StringFromC(p))
+				_ = unsafe freeFn(alloc, .Some(p as *ffi.CVoid))
+			} else {
+				names.Push("")
+			}
+			i += 1
+		}
+		.Ok(names)
+	}
+
+	/// Runs inference with default run options, returning owned output `Tensor`s (caller must release each).
+
+	pub fun Run(self, inputNames: List[String], inputs: List[Tensor], outputNames: List[String]) -> List[Tensor] ! OrtError {
+		self.RunWithOptions(.None, inputNames, inputs, outputNames)
+	}
+
+	/// Runs inference with optional `RunOptions`, returning owned output `Tensor`s (caller must release each).
+
+	pub fun RunWithOptions(self, runOpts: ?RunOptions, inputNames: List[String], inputs: List[Tensor], outputNames: List[String]) -> List[Tensor] ! OrtError {
+		if self.state.released {
+			return .Err(OrtError.New(ERR_OBJECT_RELEASED, "Session has been released"))
+		}
+		let nIn = inputs.Len()
+		if inputNames.Len() != nIn {
+			return .Err(OrtError.New(ERR_INVALID_ARGUMENT, "inputNames length must match inputs length"))
+		}
+		let nOut = outputNames.Len()
+		if nOut <= 0 {
+			return .Err(OrtError.New(ERR_INVALID_ARGUMENT, "outputNames must not be empty"))
+		}
+		var rawRunOpts: ?*OrtRunOptions = .None
+		if let .Some(ro) = runOpts {
+			if ro.IsReleased() {
+				return .Err(OrtError.New(ERR_OBJECT_RELEASED, "RunOptions has been released"))
+			}
+			rawRunOpts = ro.Raw()
+		}
+		var k: I64 = 0
+		for k < nIn {
+			if inputs[k].IsReleased() {
+				return .Err(OrtError.New(ERR_OBJECT_RELEASED, "an input Tensor has been released"))
+			}
+			k += 1
+		}
+
+		let runFn = match unsafe self.state.ort[0].Run {
+
+			.Some(f) => f
+			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.Run is null"))
+		}
+
+		let ptrSize = SizeOf[USize]()
+		let inNamesBuf = unsafe ffi.AllocBytes(if nIn > 0 { nIn } else { 1 } * ptrSize)
+		let inValsBuf = unsafe ffi.AllocBytes(if nIn > 0 { nIn } else { 1 } * ptrSize)
+		let outNamesBuf = unsafe ffi.AllocBytes(nOut * ptrSize)
+		let outValsBuf = unsafe ffi.AllocBytes(nOut * ptrSize)
+		let allocCStrs: List[*ffi.CVoid] = []
+		defer {
+			var c: I64 = 0
+			for c < allocCStrs.Len() {
+				unsafe ffi.Free(allocCStrs[c])
+				c += 1
+			}
+			unsafe ffi.Free(inNamesBuf)
+			unsafe ffi.Free(inValsBuf)
+			unsafe ffi.Free(outNamesBuf)
+			unsafe ffi.Free(outValsBuf)
+		}
+
+		let inNamesPtr = inNamesBuf as *?*U8
+		let inValsPtr = inValsBuf as *?*OrtValue
+		var i: I64 = 0
+		for i < nIn {
+			let cname = unsafe ffi.ToCString(inputNames[i])
+			allocCStrs.Push(cname as *ffi.CVoid)
+			unsafe {
+				inNamesPtr[i] = .Some(cname)
+				inValsPtr[i] = inputs[i].Raw()
+			}
+			i += 1
+		}
+
+		let outNamesPtr = outNamesBuf as *?*U8
+		let outValsPtr = outValsBuf as *?*OrtValue
+		var j: I64 = 0
+		for j < nOut {
+			let cname = unsafe ffi.ToCString(outputNames[j])
+			allocCStrs.Push(cname as *ffi.CVoid)
+			unsafe {
+				outNamesPtr[j] = .Some(cname)
+				outValsPtr[j] = .None
+			}
+			j += 1
+		}
+
+		let status = unsafe runFn(self.state.handle, rawRunOpts, .Some(inNamesPtr), .Some(inValsPtr), nIn as USize, .Some(outNamesPtr), nOut as USize, .Some(outValsPtr))
+		try CheckStatus(self.state.ort, status)
+
+		let results: List[Tensor] = []
+		var m: I64 = 0
+		for m < nOut {
+			let outHandle = unsafe outValsPtr[m]
+			results.Push(Tensor{
+				state: box TensorState{
+				ort: self.state.ort
+				handle: outHandle
+				ownedBuffer: .None
+				released: false
+			}
+			})
+			m += 1
+		}
+		.Ok(results)
+	}
+}
