@@ -1,6 +1,7 @@
 @file:When(BuildTarget.IS_TEST)
 
-import std.ffi
+import core.ffi
+import std.alloc
 import std.testing
 
 unsafe var gMockReleaseCount: I32 = 0
@@ -159,9 +160,9 @@ fun TestOrtErrorAndShapeHelpers(t: ^testing.Test) {
 
 @Test
 fun TestCheckStatusWithMockOrtApi(t: ^testing.Test) {
-	let apiBuf = unsafe ffi.AllocBytes(SizeOf[OrtApi]())
+	let apiBuf = unsafe alloc.Alloc[U8](SizeOf[OrtApi]())
 	defer {
-		unsafe ffi.Free(apiBuf)
+		unsafe alloc.Free(apiBuf)
 	}
 	// Zero-initialize the mock OrtApi struct
 	let rawBytes = apiBuf as *U8
@@ -191,9 +192,9 @@ fun TestCheckStatusWithMockOrtApi(t: ^testing.Test) {
 	}
 
 	// Non-null dummy status -> extracts code/message and releases status exactly once
-	let dummyStatus = unsafe ffi.AllocBytes(8)
+	let dummyStatus = unsafe alloc.Alloc[U8](8)
 	defer {
-		unsafe ffi.Free(dummyStatus)
+		unsafe alloc.Free(dummyStatus)
 	}
 	match CheckStatus(mockApi, .Some(dummyStatus as *OrtStatus)) {
 		.Ok(_) => t.Fail("expected Err for non-null OrtStatus")
@@ -248,7 +249,7 @@ fun TestLibraryCandidatesAndGracefulErrors(t: ^testing.Test) {
 fun TestAllocOrtPathEncoding(t: ^testing.Test) {
 	let p = AllocOrtPath("model.onnx")
 	defer {
-		unsafe ffi.Free(p as *ffi.CVoid)
+		unsafe alloc.Free(p as *ffi.CVoid)
 	}
 	// First byte is ASCII 'm' (0x6D) on both Windows (UTF-16LE) and Unix (UTF-8).
 	t.Equal(unsafe p[0], 109 as U8)
@@ -259,7 +260,6 @@ fun TestOptionalLiveRuntime(t: ^testing.Test) {
 	if !IsAvailable() { return }
 
 	let rt = match Runtime.Init() {
-
 		.Ok(r) => r
 		.Err(_) => return
 	}
@@ -267,7 +267,6 @@ fun TestOptionalLiveRuntime(t: ^testing.Test) {
 	t.Assert(rt.VersionString().Len() > 0)
 
 	let env = match rt.CreateEnv(ORT_LOGGING_LEVEL_WARNING, "lin-ort-test") {
-
 		.Ok(e) => e
 		.Err(err) => {
 			t.Fail("CreateEnv failed: " + err.ToString())
@@ -278,7 +277,6 @@ fun TestOptionalLiveRuntime(t: ^testing.Test) {
 	defer env.Release()
 
 	let opts = match rt.CreateSessionOptions() {
-
 		.Ok(o) => o
 		.Err(err) => {
 			t.Fail("CreateSessionOptions failed: " + err.ToString())
@@ -298,7 +296,6 @@ fun TestOptionalLiveRuntime(t: ^testing.Test) {
 	}
 
 	let mem = match MemoryInfo.Cpu(rt) {
-
 		.Ok(m) => m
 		.Err(err) => {
 			t.Fail("MemoryInfo.Cpu failed: " + err.ToString())

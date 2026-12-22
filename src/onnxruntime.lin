@@ -1,6 +1,8 @@
 //! Idiomatic high-level Lin wrappers for ONNX Runtime built on `bindgen`-generated `src/raw.lin`.
 
-import std.ffi
+import core.ffi
+import std.alloc
+import std.ffi as sffi
 
 // --- Binding Error Codes ---
 
@@ -224,7 +226,7 @@ pub fun CheckStatus(ort: *OrtApi, status: OrtStatusPtr) -> Unit ! OrtError {
 			var msg = "ONNX Runtime operation failed"
 			if let .Some(msgFn) = unsafe ort[0].GetErrorMessage {
 				if let .Some(cmsg) = unsafe msgFn(.Some(st)) {
-					msg = unsafe ffi.StringFromC(cmsg)
+					msg = unsafe sffi.StringFromC(cmsg)
 				}
 			}
 			.Err(OrtError.FromStatus(ortCode, msg))
@@ -272,7 +274,7 @@ fun AllocOrtPath(path: String) -> *U8 {
 		}
 	}
 	units.Push(0 as U16)
-	let buf = unsafe ffi.AllocBytes(units.Len() * 2)
+	let buf = unsafe alloc.Alloc[U8](units.Len() * 2)
 	let out = buf as *U16
 	var j: I64 = 0
 	for j < units.Len() {
@@ -286,7 +288,10 @@ fun AllocOrtPath(path: String) -> *U8 {
 
 @When(BuildTarget.OS != .Windows)
 fun AllocOrtPath(path: String) -> *U8 {
-	unsafe ffi.ToCString(path)
+	match sffi.ToCString(path) {
+		.Some(p) => p
+		.None => panic "model path contains interior NUL byte"
+	}
 }
 
 // --- Runtime (`OrtApiBase` + `OrtApi`) ---
@@ -332,12 +337,11 @@ def Runtime {
 		var verStr = ""
 		if let .Some(verFn) = unsafe base[0].GetVersionString {
 			if let .Some(cver) = unsafe verFn() {
-				verStr = unsafe ffi.StringFromC(cver)
+				verStr = unsafe sffi.StringFromC(cver)
 			}
 		}
 
 		let getApiFn = match unsafe base[0].GetApi {
-
 			.Some(f) => f
 			.None => return .Err(OrtError.New(ERR_API_UNAVAILABLE, "OrtApiBase.GetApi is null"))
 		}
@@ -352,12 +356,12 @@ def Runtime {
 
 		.Ok(Runtime{
 			state: box RuntimeState{
-			lib: lib
-			base: base
-			ort: ort
-			apiVersion: apiVersion
-			versionString: verStr
-		}
+				lib: lib
+				base: base
+				ort: ort
+				apiVersion: apiVersion
+				versionString: verStr
+			}
 		})
 	}
 
@@ -384,7 +388,7 @@ def Runtime {
 	pub fun BuildInfoString(self) -> String {
 		if let .Some(fnPtr) = unsafe self.state.ort[0].GetBuildInfoString {
 			if let .Some(cstr) = unsafe fnPtr() {
-				return unsafe ffi.StringFromC(cstr)
+				return unsafe sffi.StringFromC(cstr)
 			}
 		}
 		""
@@ -400,9 +404,12 @@ def Runtime {
 			.Some(f) => f
 			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.CreateEnv is null"))
 		}
-		let cid = unsafe ffi.ToCString(logId)
+		let cid = match sffi.ToCString(logId) {
+			.Some(p) => p
+			.None => return .Err(OrtError.New(ERR_INVALID_ARGUMENT, "logId contains interior NUL byte"))
+		}
 		defer {
-			unsafe ffi.Free(cid as *ffi.CVoid)
+			unsafe alloc.Free(cid as *ffi.CVoid)
 		}
 		var outEnv: ?*OrtEnv = .None
 		let status = unsafe createFn(logLevel, .Some(cid), .Some(unsafe &outEnv))
@@ -461,9 +468,12 @@ def Runtime {
 			.Some(f) => f
 			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.CreateMemoryInfo is null"))
 		}
-		let cname = unsafe ffi.ToCString(name)
+		let cname = match sffi.ToCString(name) {
+			.Some(p) => p
+			.None => return .Err(OrtError.New(ERR_INVALID_ARGUMENT, "memory info name contains interior NUL byte"))
+		}
 		defer {
-			unsafe ffi.Free(cname as *ffi.CVoid)
+			unsafe alloc.Free(cname as *ffi.CVoid)
 		}
 		var outInfo: ?*OrtMemoryInfo = .None
 		let status = unsafe createFn(.Some(cname), allocType, deviceId, memType, .Some(unsafe &outInfo))
@@ -743,7 +753,7 @@ def Env {
 		}
 		let cpath = AllocOrtPath(modelPath)
 		defer {
-			unsafe ffi.Free(cpath as *ffi.CVoid)
+			unsafe alloc.Free(cpath as *ffi.CVoid)
 		}
 		var outSession: ?*OrtSession = .None
 		let status = unsafe createFn(self.state.handle, .Some(cpath), opts.Raw(), .Some(unsafe &outSession))
@@ -815,7 +825,7 @@ def Tensor {
 		}
 		let byteLen = elemCount * 4
 		let allocBytes = if byteLen > 0 { byteLen } else { 4 }
-		let buf = unsafe ffi.AllocBytes(allocBytes)
+		let buf = unsafe alloc.Alloc[U8](allocBytes)
 		let fptr = buf as *F32
 		var i: I64 = 0
 		for i < elemCount {
@@ -824,7 +834,7 @@ def Tensor {
 			}
 			i += 1
 		}
-		Tensor.CreateFromOwnedBuffer(memInfo, buf, byteLen as USize, shape, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT)
+		Tensor.CreateFromOwnedBuffer(memInfo, buf as *ffi.CVoid, byteLen as USize, shape, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT)
 	}
 
 	/// Creates an `Int64` tensor backed by an unmanaged copy of `data` with the given `shape`.
@@ -839,7 +849,7 @@ def Tensor {
 		}
 		let byteLen = elemCount * 8
 		let allocBytes = if byteLen > 0 { byteLen } else { 8 }
-		let buf = unsafe ffi.AllocBytes(allocBytes)
+		let buf = unsafe alloc.Alloc[U8](allocBytes)
 		let iptr = buf as *I64
 		var i: I64 = 0
 		for i < elemCount {
@@ -848,7 +858,7 @@ def Tensor {
 			}
 			i += 1
 		}
-		Tensor.CreateFromOwnedBuffer(memInfo, buf, byteLen as USize, shape, ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64)
+		Tensor.CreateFromOwnedBuffer(memInfo, buf as *ffi.CVoid, byteLen as USize, shape, ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64)
 	}
 
 	/// Creates an `Int32` tensor backed by an unmanaged copy of `data` with the given `shape`.
@@ -863,7 +873,7 @@ def Tensor {
 		}
 		let byteLen = elemCount * 4
 		let allocBytes = if byteLen > 0 { byteLen } else { 4 }
-		let buf = unsafe ffi.AllocBytes(allocBytes)
+		let buf = unsafe alloc.Alloc[U8](allocBytes)
 		let iptr = buf as *I32
 		var i: I64 = 0
 		for i < elemCount {
@@ -872,7 +882,7 @@ def Tensor {
 			}
 			i += 1
 		}
-		Tensor.CreateFromOwnedBuffer(memInfo, buf, byteLen as USize, shape, ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32)
+		Tensor.CreateFromOwnedBuffer(memInfo, buf as *ffi.CVoid, byteLen as USize, shape, ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32)
 	}
 
 	/// Creates a tensor of any fixed-width `elemType` from raw little-endian bytes and `shape`.
@@ -891,7 +901,7 @@ def Tensor {
 			return .Err(OrtError.New(ERR_INVALID_ARGUMENT, "byte length does not match shape * element size"))
 		}
 		let allocBytes = if expectedBytes > 0 { expectedBytes } else { 1 }
-		let buf = unsafe ffi.AllocBytes(allocBytes)
+		let buf = unsafe alloc.Alloc[U8](allocBytes)
 		let bptr = buf as *U8
 		var i: I64 = 0
 		for i < expectedBytes {
@@ -900,7 +910,7 @@ def Tensor {
 			}
 			i += 1
 		}
-		Tensor.CreateFromOwnedBuffer(memInfo, buf, expectedBytes as USize, shape, elemType)
+		Tensor.CreateFromOwnedBuffer(memInfo, buf as *ffi.CVoid, expectedBytes as USize, shape, elemType)
 	}
 
 	fun CreateFromOwnedBuffer(memInfo: MemoryInfo, buf: *ffi.CVoid, byteLen: USize, shape: List[I64], elemType: ONNXTensorElementDataType) -> Tensor ! OrtError {
@@ -908,16 +918,16 @@ def Tensor {
 		let createFn = match unsafe ort[0].CreateTensorWithDataAsOrtValue {
 			.Some(f) => f
 			.None => {
-				unsafe ffi.Free(buf)
+				unsafe alloc.Free(buf)
 				return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.CreateTensorWithDataAsOrtValue is null"))
 			}
 		}
 
 		let nDims = shape.Len()
 		let shapeAlloc = if nDims > 0 { nDims * 8 } else { 8 }
-		let shapeBuf = unsafe ffi.AllocBytes(shapeAlloc)
+		let shapeBuf = unsafe alloc.Alloc[U8](shapeAlloc)
 		defer {
-			unsafe ffi.Free(shapeBuf)
+			unsafe alloc.Free(shapeBuf)
 		}
 		let shapePtr = shapeBuf as *I64
 		var i: I64 = 0
@@ -933,21 +943,21 @@ def Tensor {
 		match CheckStatus(ort, status) {
 			.Ok(_) => {}
 			.Err(e) => {
-				unsafe ffi.Free(buf)
+				unsafe alloc.Free(buf)
 				return .Err(e)
 			}
 		}
 		match outVal {
 			.Some(_) => .Ok(Tensor{
 				state: box TensorState{
-				ort: ort
-				handle: outVal
-				ownedBuffer: .Some(buf)
-				released: false
-			}
+					ort: ort
+					handle: outVal
+					ownedBuffer: .Some(buf)
+					released: false
+				}
 			})
 			.None => {
-				unsafe ffi.Free(buf)
+				unsafe alloc.Free(buf)
 				.Err(OrtError.New(ERR_NULL_POINTER, "CreateTensorWithDataAsOrtValue returned null handle"))
 			}
 		}
@@ -977,7 +987,7 @@ def Tensor {
 		}
 		self.state.handle = .None
 		if let .Some(buf) = self.state.ownedBuffer {
-			unsafe ffi.Free(buf)
+			unsafe alloc.Free(buf)
 		}
 		self.state.ownedBuffer = .None
 		self.state.released = true
@@ -1057,9 +1067,9 @@ def Tensor {
 		try CheckStatus(self.state.ort, unsafe getCountFn(info, .Some(unsafe &count)))
 		let out: List[I64] = []
 		if count == 0 { return .Ok(out) }
-		let buf = unsafe ffi.AllocBytes(count as I64 * 8)
+		let buf = unsafe alloc.Alloc[U8](count as I64 * 8)
 		defer {
-			unsafe ffi.Free(buf)
+			unsafe alloc.Free(buf)
 		}
 		let dimsPtr = buf as *I64
 		try CheckStatus(self.state.ort, unsafe getDimsFn(info, .Some(dimsPtr), count))
@@ -1245,7 +1255,7 @@ def Session {
 			var cname: ?*U8 = .None
 			try CheckStatus(self.state.ort, unsafe getNameFn(self.state.handle, i, alloc, .Some(unsafe &cname)))
 			if let .Some(p) = cname {
-				names.Push(unsafe ffi.StringFromC(p))
+				names.Push(unsafe sffi.StringFromC(p))
 				_ = unsafe freeFn(alloc, .Some(p as *ffi.CVoid))
 			} else {
 				names.Push("")
@@ -1280,7 +1290,7 @@ def Session {
 			var cname: ?*U8 = .None
 			try CheckStatus(self.state.ort, unsafe getNameFn(self.state.handle, i, alloc, .Some(unsafe &cname)))
 			if let .Some(p) = cname {
-				names.Push(unsafe ffi.StringFromC(p))
+				names.Push(unsafe sffi.StringFromC(p))
 				_ = unsafe freeFn(alloc, .Some(p as *ffi.CVoid))
 			} else {
 				names.Push("")
@@ -1326,34 +1336,36 @@ def Session {
 		}
 
 		let runFn = match unsafe self.state.ort[0].Run {
-
 			.Some(f) => f
 			.None => return .Err(OrtError.New(ERR_NULL_POINTER, "OrtApi.Run is null"))
 		}
 
 		let ptrSize = SizeOf[USize]()
-		let inNamesBuf = unsafe ffi.AllocBytes(if nIn > 0 { nIn } else { 1 } * ptrSize)
-		let inValsBuf = unsafe ffi.AllocBytes(if nIn > 0 { nIn } else { 1 } * ptrSize)
-		let outNamesBuf = unsafe ffi.AllocBytes(nOut * ptrSize)
-		let outValsBuf = unsafe ffi.AllocBytes(nOut * ptrSize)
+		let inNamesBuf = unsafe alloc.Alloc[U8]((if nIn > 0 { nIn } else { 1 }) * ptrSize)
+		let inValsBuf = unsafe alloc.Alloc[U8]((if nIn > 0 { nIn } else { 1 }) * ptrSize)
+		let outNamesBuf = unsafe alloc.Alloc[U8](nOut * ptrSize)
+		let outValsBuf = unsafe alloc.Alloc[U8](nOut * ptrSize)
 		let allocCStrs: List[*ffi.CVoid] = []
 		defer {
 			var c: I64 = 0
 			for c < allocCStrs.Len() {
-				unsafe ffi.Free(allocCStrs[c])
+				unsafe alloc.Free(allocCStrs[c])
 				c += 1
 			}
-			unsafe ffi.Free(inNamesBuf)
-			unsafe ffi.Free(inValsBuf)
-			unsafe ffi.Free(outNamesBuf)
-			unsafe ffi.Free(outValsBuf)
+			unsafe alloc.Free(inNamesBuf)
+			unsafe alloc.Free(inValsBuf)
+			unsafe alloc.Free(outNamesBuf)
+			unsafe alloc.Free(outValsBuf)
 		}
 
 		let inNamesPtr = inNamesBuf as *?*U8
 		let inValsPtr = inValsBuf as *?*OrtValue
 		var i: I64 = 0
 		for i < nIn {
-			let cname = unsafe ffi.ToCString(inputNames[i])
+			let cname = match sffi.ToCString(inputNames[i]) {
+				.Some(p) => p
+				.None => return .Err(OrtError.New(ERR_INVALID_ARGUMENT, "input name contains interior NUL byte"))
+			}
 			allocCStrs.Push(cname as *ffi.CVoid)
 			unsafe {
 				inNamesPtr[i] = .Some(cname)
@@ -1366,7 +1378,10 @@ def Session {
 		let outValsPtr = outValsBuf as *?*OrtValue
 		var j: I64 = 0
 		for j < nOut {
-			let cname = unsafe ffi.ToCString(outputNames[j])
+			let cname = match sffi.ToCString(outputNames[j]) {
+				.Some(p) => p
+				.None => return .Err(OrtError.New(ERR_INVALID_ARGUMENT, "output name contains interior NUL byte"))
+			}
 			allocCStrs.Push(cname as *ffi.CVoid)
 			unsafe {
 				outNamesPtr[j] = .Some(cname)
@@ -1384,11 +1399,11 @@ def Session {
 			let outHandle = unsafe outValsPtr[m]
 			results.Push(Tensor{
 				state: box TensorState{
-				ort: self.state.ort
-				handle: outHandle
-				ownedBuffer: .None
-				released: false
-			}
+					ort: self.state.ort
+					handle: outHandle
+					ownedBuffer: .None
+					released: false
+				}
 			})
 			m += 1
 		}
